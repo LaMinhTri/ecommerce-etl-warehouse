@@ -14,7 +14,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.etl import extract_raw_rows, process_batch_file
+from src.etl import DataQualityThresholdError, extract_raw_rows, process_batch_file
 from src.generate_data import generate_batches
 from src.validators import ValidatedOrderItem, validate_and_deduplicate
 
@@ -80,6 +80,14 @@ class TestValidatedOrderItem:
         assert item.order_timestamp == datetime(2026, 8, 3, 9, 15, 0, tzinfo=timezone.utc)
         assert item.discount_amount == Decimal("0.00")
         assert item.is_returned is True
+
+    def test_currency_formatted_price_strings_are_parsed(self) -> None:
+        item = ValidatedOrderItem.model_validate(
+            _make_valid_row(unit_price="$1,249.50", discount_amount="$49.50")
+        )
+
+        assert item.unit_price == Decimal("1249.50")
+        assert item.discount_amount == Decimal("49.50")
 
 
 class TestQuarantineRouting:
@@ -215,3 +223,21 @@ class TestGeneratedBatchesDryRun:
                 metrics.rows_loaded + metrics.rows_quarantined + metrics.rows_deduplicated
                 == metrics.rows_extracted
             )
+
+    def test_batch_aborts_when_quarantine_ratio_exceeds_threshold(self, tmp_path: Path) -> None:
+        bad_batch = tmp_path / "broken_dump.json"
+        import json
+
+        bad_batch.write_text(
+            json.dumps(
+                [
+                    _make_valid_row(order_id=""),
+                    _make_valid_row(unit_price=-5),
+                    _make_valid_row(),
+                ]
+            ),
+            encoding="utf-8",
+        )
+
+        with pytest.raises(DataQualityThresholdError, match="exceeds threshold"):
+            process_batch_file(None, bad_batch, dry_run=True, max_quarantine_ratio=0.35)

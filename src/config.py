@@ -31,6 +31,7 @@ class Settings:
     raw_data_dir: Path
     sql_dir: Path
     etl_batch_size: int
+    etl_max_quarantine_ratio: float
     etl_poll_interval_seconds: int
     log_level: str
     api_host: str
@@ -64,6 +65,7 @@ def load_settings(env_file: Path | str | None = None) -> Settings:
         raw_data_dir=_resolve_path(os.getenv("RAW_DATA_DIR", "data/raw")),
         sql_dir=_resolve_path(os.getenv("SQL_DIR", "sql")),
         etl_batch_size=int(os.getenv("ETL_BATCH_SIZE", "500")),
+        etl_max_quarantine_ratio=float(os.getenv("ETL_MAX_QUARANTINE_RATIO", "0.35")),
         etl_poll_interval_seconds=int(os.getenv("ETL_POLL_INTERVAL_SECONDS", "0")),
         log_level=os.getenv("LOG_LEVEL", "INFO").upper(),
         api_host=os.getenv("API_HOST", "0.0.0.0"),

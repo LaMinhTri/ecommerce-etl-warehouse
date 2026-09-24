@@ -37,6 +37,10 @@ PIPELINE_NAME = "ecommerce_orders_etl"
 SUPPORTED_EXTENSIONS = {".csv", ".json", ".jsonl"}
 
 
+class DataQualityThresholdError(RuntimeError):
+    """Raised when a batch's quarantine ratio exceeds the configured circuit breaker."""
+
+
 @dataclass
 class FileRunMetrics:
     """Summary of ETL execution for a single batch file."""
@@ -463,6 +467,7 @@ def process_batch_file(
     *,
     force: bool = False,
     dry_run: bool = False,
+    max_quarantine_ratio: float = 0.35,
 ) -> FileRunMetrics:
     """Process a single raw batch file end-to-end."""
     source_file = file_path.name
@@ -473,6 +478,18 @@ def process_batch_file(
         return FileRunMetrics(source_file=source_file, status="skipped", skipped=True)
 
     validation = validate_and_deduplicate(extract_raw_rows(file_path))
+
+    if validation.total_processed > 0:
+        quarantine_ratio = len(validation.quarantined_records) / validation.total_processed
+        if quarantine_ratio > max_quarantine_ratio:
+            msg = (
+                f"Batch {source_file} quarantine ratio {quarantine_ratio:.2%} "
+                f"exceeds threshold {max_quarantine_ratio:.2%} "
+                f"({len(validation.quarantined_records)}/{validation.total_processed} rows)"
+            )
+            if not dry_run and conn is not None:
+                _mark_watermark_failed(conn, source_file, checksum, msg)
+            raise DataQualityThresholdError(msg)
 
     if dry_run or conn is None:
         logger.info(
@@ -510,6 +527,11 @@ def process_batch_file(
                     if validation.valid_records
                     else 0
                 )
+                if loaded_count != len(validation.valid_records):
+                    raise RuntimeError(
+                        f"Reconciliation mismatch for {source_file}: "
+                        f"staged={len(validation.valid_records)} vs loaded={loaded_count}"
+                    )
                 _persist_quarantine_records(
                     cur, batch_id, source_file, validation.quarantined_records
                 )
@@ -567,8 +589,14 @@ def run_pipeline(
     generate_if_empty: bool = False,
     force: bool = False,
     dry_run: bool = False,
+    max_quarantine_ratio: float | None = None,
 ) -> list[FileRunMetrics]:
     """Run one full incremental ETL cycle across `settings.raw_data_dir`."""
+    threshold = (
+        max_quarantine_ratio
+        if max_quarantine_ratio is not None
+        else settings.etl_max_quarantine_ratio
+    )
     files = discover_batch_files(settings.raw_data_dir)
     if not files and generate_if_empty:
         logger.info("No raw batch files found in %s; generating sample batches.", settings.raw_data_dir)
@@ -580,7 +608,16 @@ def run_pipeline(
         return []
 
     if dry_run:
-        return [process_batch_file(None, f, force=force, dry_run=True) for f in files]
+        return [
+            process_batch_file(
+                None,
+                f,
+                force=force,
+                dry_run=True,
+                max_quarantine_ratio=threshold,
+            )
+            for f in files
+        ]
 
     wait_for_database(settings.database_url)
     results: list[FileRunMetrics] = []
@@ -589,7 +626,15 @@ def run_pipeline(
         if init_schema:
             apply_sql_scripts(conn, settings.sql_dir)
         for file_path in files:
-            results.append(process_batch_file(conn, file_path, force=force, dry_run=False))
+            results.append(
+                process_batch_file(
+                    conn,
+                    file_path,
+                    force=force,
+                    dry_run=False,
+                    max_quarantine_ratio=threshold,
+                )
+            )
 
     return results
 
@@ -617,6 +662,12 @@ def parse_args() -> argparse.Namespace:
         help="Extract and validate batches without connecting to PostgreSQL.",
     )
     parser.add_argument(
+        "--max-quarantine-ratio",
+        type=float,
+        default=None,
+        help="Abort batch load if invalid row fraction exceeds this ratio (0.0 - 1.0).",
+    )
+    parser.add_argument(
         "--poll-interval",
         type=int,
         default=None,
@@ -641,6 +692,7 @@ def main() -> None:
             generate_if_empty=args.generate_if_empty and first_run,
             force=args.force,
             dry_run=args.dry_run,
+            max_quarantine_ratio=args.max_quarantine_ratio,
         )
         first_run = False
         if poll_interval <= 0:

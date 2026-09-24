@@ -47,8 +47,13 @@ def _parse_decimal(value: Any, field_name: str, default_if_empty: Decimal | None
         raise ValueError(f"{field_name} is required")
     if isinstance(value, bool):
         raise ValueError(f"{field_name} cannot be a boolean")
+    cleaned = str(value).strip()
+    # Upstream CSV exports occasionally include currency symbols or thousands separators.
+    if cleaned.startswith("$"):
+        cleaned = cleaned[1:].strip()
+    cleaned = cleaned.replace(",", "")
     try:
-        dec = Decimal(str(value).strip())
+        dec = Decimal(cleaned)
     except InvalidOperation as exc:
         raise ValueError(f"{field_name} must be a valid decimal number") from exc
     if not dec.is_finite():

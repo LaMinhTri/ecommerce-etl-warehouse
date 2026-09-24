@@ -37,6 +37,7 @@ services:
       RAW_DATA_DIR: /app/data/raw
       SQL_DIR: /app/sql
       ETL_BATCH_SIZE: ${ETL_BATCH_SIZE:-500}
+      ETL_MAX_QUARANTINE_RATIO: ${ETL_MAX_QUARANTINE_RATIO:-0.35}
       ETL_POLL_INTERVAL_SECONDS: ${ETL_POLL_INTERVAL_SECONDS:-0}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     volumes:
