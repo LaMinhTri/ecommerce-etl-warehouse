@@ -217,53 +217,45 @@ def _stage_valid_rows(
         return
 
     cur.execute("DELETE FROM stg_raw_orders WHERE source_file = %s", (source_file,))
-    insert_sql = """
-        INSERT INTO stg_raw_orders (
+    copy_sql = """
+        COPY stg_raw_orders (
             batch_id, source_file, source_row_number,
             order_id, order_item_id, order_timestamp,
             customer_id, customer_name, customer_email,
             customer_country, customer_city, customer_segment,
             product_id, product_sku, product_name, product_category, product_brand,
             quantity, unit_price, discount_amount, currency, order_status, payment_method
-        )
-        VALUES (
-            %s, %s, %s,
-            %s, %s, %s,
-            %s, %s, %s,
-            %s, %s, %s,
-            %s, %s, %s, %s, %s,
-            %s, %s, %s, %s, %s, %s
-        )
+        ) FROM STDIN
     """
-    params = [
-        (
-            batch_id,
-            source_file,
-            row_number,
-            item.order_id,
-            item.order_item_id,
-            item.order_timestamp,
-            item.customer_id,
-            item.customer_name,
-            item.customer_email,
-            item.customer_country,
-            item.customer_city,
-            item.customer_segment,
-            item.product_id,
-            item.product_sku,
-            item.product_name,
-            item.product_category,
-            item.product_brand,
-            item.quantity,
-            item.unit_price,
-            item.discount_amount,
-            item.currency,
-            item.order_status,
-            item.payment_method,
-        )
-        for row_number, item in valid_records
-    ]
-    cur.executemany(insert_sql, params)
+    with cur.copy(copy_sql) as copy:
+        for row_number, item in valid_records:
+            copy.write_row(
+                (
+                    batch_id,
+                    source_file,
+                    row_number,
+                    item.order_id,
+                    item.order_item_id,
+                    item.order_timestamp,
+                    item.customer_id,
+                    item.customer_name,
+                    item.customer_email,
+                    item.customer_country,
+                    item.customer_city,
+                    item.customer_segment,
+                    item.product_id,
+                    item.product_sku,
+                    item.product_name,
+                    item.product_category,
+                    item.product_brand,
+                    item.quantity,
+                    item.unit_price,
+                    item.discount_amount,
+                    item.currency,
+                    item.order_status,
+                    item.payment_method,
+                )
+            )
 
 
 def _promote_staging_to_warehouse(cur: psycopg.Cursor, batch_id: str) -> int:
