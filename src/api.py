@@ -1,52 +1,69 @@
-"""Lightweight read-only FastAPI service exposing warehouse KPI endpoints."""
+"""Read-only FastAPI service exposing warehouse KPI endpoints."""
 
 from __future__ import annotations
 
-import logging
+from contextlib import asynccontextmanager
 from datetime import date, datetime
 from decimal import Decimal
+import logging
 from typing import Any, Iterator
 
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 import psycopg
-from fastapi import Depends, FastAPI, HTTPException, Query
 from psycopg.rows import dict_row
+from psycopg_pool import ConnectionPool, PoolTimeout
 from pydantic import BaseModel
 
 from src.config import configure_logging, load_settings
 
-settings = load_settings()
-configure_logging(settings.log_level)
 logger = logging.getLogger(__name__)
 
+
+def _configure_readonly_connection(conn: psycopg.Connection[Any]) -> None:
+    conn.read_only = True
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    settings = load_settings()
+    configure_logging(settings.log_level)
+
+    pool = ConnectionPool(
+        conninfo=settings.database_url,
+        min_size=1,
+        max_size=10,
+        timeout=5.0,
+        open=False,
+        kwargs={"row_factory": dict_row, "connect_timeout": 5},
+        configure=_configure_readonly_connection,
+    )
+    pool.open(wait=False)
+    app.state.db_pool = pool
+    try:
+        yield
+    finally:
+        pool.close()
+
+
 app = FastAPI(
-    title="E-Commerce Data Warehouse Analytics API",
-    description="Read-only KPI endpoints backed by the PostgreSQL Star Schema warehouse.",
+    title="E-Commerce Warehouse KPI API",
+    description="Read-only KPI endpoints querying PostgreSQL analytical views.",
     version="1.0.0",
+    lifespan=lifespan,
 )
 
 
-def get_db() -> Iterator[psycopg.Connection[dict[str, Any]]]:
-    """Yield a short-lived, read-only PostgreSQL connection."""
+def get_db(request: Request) -> Iterator[psycopg.Connection[dict[str, Any]]]:
+    pool: ConnectionPool | None = getattr(request.app.state, "db_pool", None)
+    if pool is None:
+        raise HTTPException(status_code=503, detail="Database pool is not initialized")
+
     try:
-        conn = psycopg.connect(
-            settings.database_url,
-            row_factory=dict_row,
-            connect_timeout=5,
-        )
-        conn.read_only = True
-    except psycopg.Error as exc:
-        logger.error("Database connection failed: %s", exc)
+        with pool.connection(timeout=5.0) as conn:
+            yield conn
+    except (psycopg.Error, PoolTimeout) as exc:
+        logger.error("Database connection error: %s", exc)
         raise HTTPException(status_code=503, detail="Data warehouse is unavailable") from exc
-
-    try:
-        yield conn
-    finally:
-        conn.close()
-
-
-# -----------------------------------------------------------------------------
-# Response Schemas
-# -----------------------------------------------------------------------------
 
 
 class HealthResponse(BaseModel):
@@ -125,16 +142,10 @@ class ReturnRateItem(BaseModel):
     returned_revenue: Decimal
 
 
-# -----------------------------------------------------------------------------
-# Endpoints
-# -----------------------------------------------------------------------------
-
-
 @app.get("/health", response_model=HealthResponse, tags=["System"])
 def health_check(
     conn: psycopg.Connection[dict[str, Any]] = Depends(get_db),
 ) -> HealthResponse:
-    """Verify PostgreSQL connectivity and report recent ETL watermark status."""
     try:
         with conn.cursor() as cur:
             cur.execute(
@@ -160,11 +171,10 @@ def health_check(
 
 @app.get("/kpis/revenue", response_model=list[MonthlyRevenueItem], tags=["KPIs"])
 def get_monthly_revenue(
-    year: int | None = Query(default=None, ge=2000, le=2100, description="Filter by calendar year"),
-    limit: int = Query(default=12, ge=1, le=120, description="Maximum months to return"),
+    year: int | None = Query(default=None, ge=2000, le=2100),
+    limit: int = Query(default=12, ge=1, le=120),
     conn: psycopg.Connection[dict[str, Any]] = Depends(get_db),
 ) -> list[dict[str, Any]]:
-    """Return monthly revenue, order volume, AOV, return rate, and MoM growth."""
     sql = """
         SELECT
             revenue_month, year, month, total_orders, total_line_items,
@@ -182,15 +192,9 @@ def get_monthly_revenue(
 
 @app.get("/kpis/cohorts", response_model=list[CohortRetentionItem], tags=["KPIs"])
 def get_cohort_retention(
-    max_months: int = Query(
-        default=12,
-        ge=0,
-        le=60,
-        description="Maximum months since acquisition to include",
-    ),
+    max_months: int = Query(default=12, ge=0, le=60),
     conn: psycopg.Connection[dict[str, Any]] = Depends(get_db),
 ) -> list[dict[str, Any]]:
-    """Return monthly customer acquisition cohort retention metrics."""
     sql = """
         SELECT
             cohort_month, order_month, months_since_acquisition,
@@ -208,14 +212,12 @@ def get_cohort_retention(
 def get_quarantine_summary(
     conn: psycopg.Connection[dict[str, Any]] = Depends(get_db),
 ) -> QuarantineSummaryResponse:
-    """Return quarantined row counts by error category alongside overall ETL volume."""
     with conn.cursor() as cur:
         cur.execute(
             """
             SELECT
                 COALESCE(SUM(rows_extracted), 0) AS total_extracted,
                 COALESCE(SUM(rows_loaded), 0) AS total_loaded,
-                COALESCE(SUM(rows_quarantined), 0) AS total_quarantined_wm,
                 COALESCE(SUM(rows_deduplicated), 0) AS total_deduplicated
             FROM etl_watermarks
             WHERE status = 'completed'
@@ -261,11 +263,10 @@ def get_quarantine_summary(
 
 @app.get("/kpis/top-products", response_model=list[TopProductItem], tags=["KPIs"])
 def get_top_products(
-    category: str | None = Query(default=None, description="Optional product category filter"),
-    limit: int = Query(default=10, ge=1, le=100, description="Number of top products to return"),
+    category: str | None = Query(default=None),
+    limit: int = Query(default=10, ge=1, le=100),
     conn: psycopg.Connection[dict[str, Any]] = Depends(get_db),
 ) -> list[dict[str, Any]]:
-    """Return top-performing products ranked by net revenue."""
     sql = """
         SELECT
             revenue_rank, product_id, sku, product_name, category, brand,
@@ -283,11 +284,10 @@ def get_top_products(
 
 @app.get("/kpis/return-rates", response_model=list[ReturnRateItem], tags=["KPIs"])
 def get_return_rates(
-    category: str | None = Query(default=None, description="Optional product category filter"),
+    category: str | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
     conn: psycopg.Connection[dict[str, Any]] = Depends(get_db),
 ) -> list[dict[str, Any]]:
-    """Return monthly product category return rates."""
     sql = """
         SELECT
             sales_month, category, total_line_items, returned_line_items,
