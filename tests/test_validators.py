@@ -25,8 +25,8 @@ def _make_valid_row(**overrides: Any) -> dict[str, Any]:
         "order_item_id": "ORD-202607-10001-1",
         "order_timestamp": "2026-07-15T14:30:00Z",
         "customer_id": "CUST-00042",
-        "customer_name": "  Ada Lovelace  ",
-        "customer_email": " ADA@Example.COM ",
+        "customer_name": "  Hannah Brooks  ",
+        "customer_email": " HANNAH.BROOKS@Example.COM ",
         "customer_country": "us",
         "customer_city": "Seattle",
         "customer_segment": "VIP",
@@ -34,7 +34,7 @@ def _make_valid_row(**overrides: Any) -> dict[str, Any]:
         "product_sku": "ELE-00007",
         "product_name": "Mechanical Ergonomic Keyboard",
         "product_category": "Electronics",
-        "product_brand": "VoltEdge",
+        "product_brand": "Keychron",
         "quantity": "2",
         "unit_price": "149.99",
         "discount_amount": "15.00",
@@ -53,8 +53,8 @@ class TestValidatedOrderItem:
         item = ValidatedOrderItem.model_validate(_make_valid_row())
 
         assert item.order_id == "ORD-202607-10001"
-        assert item.customer_name == "Ada Lovelace"
-        assert item.customer_email == "ada@example.com"
+        assert item.customer_name == "Hannah Brooks"
+        assert item.customer_email == "hannah.brooks@example.com"
         assert item.customer_country == "US"
         assert item.customer_segment == "vip"
         assert item.currency == "USD"

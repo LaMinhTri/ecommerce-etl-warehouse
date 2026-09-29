@@ -1,118 +1,107 @@
-# Automated E-Commerce ETL & Star Schema Data Warehouse
+# ecommerce-etl-warehouse
 
-A production-style **Python 3.11+ & PostgreSQL 18** incremental ETL pipeline, Star Schema data warehouse, and lightweight read-only FastAPI analytics service.
+Incremental e-commerce ETL pipeline and PostgreSQL 18 star schema warehouse with a read-only FastAPI layer for KPI queries.
 
-## Architecture Overview
+Raw CSV/JSON order batches land in `data/raw/`, get validated and deduplicated in Python (Pydantic v2), bulk-staged via PostgreSQL `COPY`, and promoted transactionally into `dim_date`, `dim_customer`, `dim_product`, and `fact_sales`. Bad rows are routed to `quarantine_records` with the original `JSONB` payload and an error category rather than halting clean rows—unless the batch exceeds the quarantine ratio circuit breaker (`ETL_MAX_QUARANTINE_RATIO`, default 35%).
 
-```text
-  Messy Raw Batches (CSV / JSON)
-        │
-        ▼
-  [src/etl.py] ── SHA-256 Watermark Check (etl_watermarks)
-        │
-        ▼
-  [src/validators.py] (Pydantic v2)
-        ├── Invalid rows ──────────► quarantine_records (JSONB payload + error_category)
-        └── Clean & deduplicated ──► stg_raw_orders
-                                          │
-                                          ▼  (Transactional Idempotent UPSERTs)
-                              ┌───────────────────────────┐
-                              │  PostgreSQL 18 Warehouse  │
-                              │  • dim_date               │
-                              │  • dim_customer           │
-                              │  • dim_product            │
-                              │  • fact_sales             │
-                              └─────────────┬─────────────┘
-                                            │
-                                            ▼  (Analytical SQL Views)
-                              [src/api.py] FastAPI KPI Service
+## Running with Docker Compose
+
+```bash
+cp .env.example .env
+docker compose up --build
 ```
 
-## Key Features
+On startup:
+1. `postgres` (`postgres:18-alpine`) initializes the schema and views from `sql/`.
+2. `etl` generates sample CSV/JSON batches if `data/raw/` is empty and runs an incremental load.
+3. `api` starts on `http://localhost:8000` (OpenAPI docs at `/docs`).
 
-- **Star Schema Data Warehouse (`sql/01_schema.sql`)**: Normalized `dim_date`, `dim_customer`, `dim_product`, and `fact_sales` with generated `gross_amount` / `net_amount` columns, strict check constraints, and composite uniqueness `(order_id, order_item_id)` for idempotent loads.
-- **Analytical SQL Views (`sql/02_analytics.sql`)**: Ready-to-query views for monthly revenue & MoM growth (`vw_monthly_revenue`), customer cohort retention (`vw_cohort_retention`), top products (`vw_top_products`), category return rates (`vw_return_rates`), and quarantine metrics (`vw_quarantine_summary`).
-- **Strict Pydantic v2 Validation & Quarantine (`src/validators.py`)**: Normalizes messy casing/whitespace/timestamps, deduplicates replays within a batch (last-write-wins), and routes bad rows (null IDs, negative prices, zero/negative quantities, bad timestamps, invalid currencies/statuses, excessive discounts) to `quarantine_records`.
-- **Watermarked Incremental Loading (`src/etl.py`)**: Tracks per-file SHA-256 checksums and execution metrics in `etl_watermarks`. Unchanged completed batches are skipped; modified or previously failed batches replay cleanly via transactional `ON CONFLICT DO UPDATE` UPSERTs.
-- **Read-Only Analytics API (`src/api.py`)**: FastAPI + Uvicorn service enforcing read-only PostgreSQL connections (`conn.read_only = True`) and exposing KPI endpoints backed directly by the warehouse views.
-
-## Project Structure
-
-```text
-ecommerce-etl-warehouse/
-├── data/
-│   └── raw/                  # Generated messy CSV/JSON batches
-├── sql/
-│   ├── 01_schema.sql         # Star Schema DDL + staging, quarantine, & watermark tables
-│   └── 02_analytics.sql      # Analytical SQL views
-├── src/
-│   ├── __init__.py
-│   ├── config.py             # Environment-driven DB & pipeline settings
-│   ├── generate_data.py      # Messy synthetic CSV/JSON batch generator
-│   ├── validators.py         # Pydantic v2 models, deduplication, & quarantine routing
-│   ├── etl.py                # Incremental watermarked ETL runner
-│   └── api.py                # Lightweight read-only FastAPI KPI service
-├── tests/
-│   └── test_validators.py    # Unit tests for validation, deduplication, & quarantine
-├── .github/
-│   └── workflows/
-│       └── ci.yml            # GitHub Actions pytest workflow
-├── .env.example
-├── .gitignore
-├── Dockerfile
-├── docker-compose.yml
-├── requirements.txt
-└── README.md
+```bash
+curl http://localhost:8000/health
+curl http://localhost:8000/kpis/revenue
+curl http://localhost:8000/kpis/cohorts
+curl http://localhost:8000/kpis/quarantine-summary
 ```
 
-## Quick Start (Docker Compose)
+To simulate a second incremental drop:
 
-1. Copy the example environment file:
-   ```bash
-   cp .env.example .env
-   ```
-2. Start PostgreSQL 18, run the ETL loader (auto-generates synthetic messy batches if `data/raw/` is empty), and launch the FastAPI analytics service:
-   ```bash
-   docker compose up --build
-   ```
-3. Query the Analytics API (interactive Swagger docs at `http://localhost:8000/docs`):
-   ```bash
-   curl http://localhost:8000/health
-   curl http://localhost:8000/kpis/revenue
-   curl http://localhost:8000/kpis/cohorts
-   curl http://localhost:8000/kpis/quarantine-summary
-   ```
-
-To drop in fresh batches and trigger another incremental ETL run:
 ```bash
 docker compose run --rm etl python -m src.generate_data --seed 99
 docker compose run --rm etl python -m src.etl
 ```
 
-## Local Development & Testing
+## Local Setup & Tests
 
 ```bash
 python -m venv .venv
 source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 
-# Run unit tests (no database required)
-python -m pytest -v
+# Validation, deduplication, and dry-run unit tests (no DB needed)
+python -m pytest tests/test_validators.py -v
 
-# Generate synthetic messy CSV & JSON batches into data/raw/
-python -m src.generate_data --rows-per-batch 250 --anomaly-rate 0.12
-
-# Validate batches locally without touching PostgreSQL
-python -m src.etl --dry-run
+# Dry-run extraction & validation locally
+python -m src.etl --generate-if-empty --dry-run
 ```
 
-## Analytics API Endpoints
+Sample dry-run output on 4 generated batches (1,032 rows total, ~12% injected defects):
 
-| Method | Endpoint | Description |
+```text
+[DRY-RUN] orders_batch_2026_05.csv  | extracted=256 valid=223 quarantined=27 deduplicated=6
+[DRY-RUN] orders_batch_2026_06.json | extracted=262 valid=222 quarantined=28 deduplicated=12
+[DRY-RUN] orders_batch_2026_07.csv  | extracted=253 valid=215 quarantined=35 deduplicated=3
+[DRY-RUN] orders_batch_2026_08.json | extracted=261 valid=220 quarantined=30 deduplicated=11
+```
+
+Integration tests in `tests/test_integration.py` run against a real PostgreSQL instance (and automatically in GitHub Actions via a `postgres:18-alpine` service container):
+
+```bash
+TEST_DATABASE_URL=postgresql://dw_admin:changeme_dev_password@localhost:5432/ecommerce_dw \
+  python -m pytest tests/test_integration.py -v
+```
+
+## API Endpoints
+
+| Endpoint | Backing View / Table | Query Params |
 | :--- | :--- | :--- |
-| `GET` | `/health` | Verifies PostgreSQL connectivity and reports completed ETL batch count |
-| `GET` | `/kpis/revenue` | Monthly revenue, orders, AOV, return rate, and MoM growth (`?year=&limit=`) |
-| `GET` | `/kpis/cohorts` | Monthly customer acquisition cohort retention (`?max_months=`) |
-| `GET` | `/kpis/quarantine-summary` | Quarantined row totals, quarantine rate, and breakdown by error category |
-| `GET` | `/kpis/top-products` | Top products ranked by net revenue (`?category=&limit=`) |
-| `GET` | `/kpis/return-rates` | Monthly return rates by product category (`?category=&limit=`) |
+| `GET /health` | `etl_watermarks` | — |
+| `GET /kpis/revenue` | `vw_monthly_revenue` | `year`, `limit` |
+| `GET /kpis/cohorts` | `vw_cohort_retention` | `max_months` |
+| `GET /kpis/quarantine-summary` | `vw_quarantine_summary`, `etl_watermarks` | — |
+| `GET /kpis/top-products` | `vw_top_products` | `category`, `limit` |
+| `GET /kpis/return-rates` | `vw_return_rates` | `category`, `limit` |
+
+All API connections come from a `psycopg_pool.ConnectionPool` configured with `conn.read_only = True`.
+
+## Design Notes & Tradeoffs
+
+- **Staging via `COPY` instead of `executemany`**: `src/etl.py` streams validated rows into `stg_raw_orders` using `cur.copy(... FROM STDIN)` and then runs set-based `INSERT ... ON CONFLICT DO UPDATE` queries to populate dimensions and `fact_sales`. Staging rows for a batch are deleted inside the same transaction after promotion.
+- **Idempotency & watermarks**: Each file is tracked by `(pipeline_name, source_file)` + SHA-256 checksum in `etl_watermarks`. Unchanged completed files are skipped. If a file is modified (e.g., an upstream replay updates an order from `processing` to `returned`), the checksum changes and `fact_sales` updates in place on `(order_id, order_item_id)`.
+- **Quarantine circuit breaker**: Individual malformed rows go to `quarantine_records`, but if a batch's invalid ratio exceeds `ETL_MAX_QUARANTINE_RATIO`, the load aborts before writing to `fact_sales` and marks the watermark `failed` so a broken export doesn't silently pollute KPIs.
+- **Known limitations**:
+  - `dim_customer` and `dim_product` use SCD Type 1 (overwrite with latest attributes, preserving earliest `first_order_date`). Historical customer segment or list-price changes aren't versioned.
+  - Revenue views aggregate `net_amount` directly without multi-currency FX conversion; mixed-currency feeds would need a daily FX rates table before summing across currencies.
+  - PostgreSQL 18 Docker images store cluster data under `/var/lib/postgresql/<major>/docker`, so `docker-compose.yml` mounts the named volume at `/var/lib/postgresql` rather than the older `/var/lib/postgresql/data` path.
+
+## Layout
+
+```text
+ecommerce-etl-warehouse/
+├── data/raw/                 # Incoming CSV/JSON batches
+├── sql/
+│   ├── 01_schema.sql         # Star schema, staging, quarantine, watermarks
+│   └── 02_analytics.sql      # KPI SQL views
+├── src/
+│   ├── config.py
+│   ├── generate_data.py
+│   ├── validators.py
+│   ├── etl.py
+│   └── api.py
+├── tests/
+│   ├── test_validators.py    # Unit tests (no DB required)
+│   └── test_integration.py   # Postgres 18 ETL + API integration tests
+├── .github/workflows/ci.yml
+├── Dockerfile
+├── docker-compose.yml
+└── requirements.txt
+```

@@ -1,14 +1,6 @@
--- =============================================================================
--- 02_analytics.sql
--- Analytical SQL Views for KPI Reporting & FastAPI Read-Only Endpoints
--- Target Engine: PostgreSQL 18
--- =============================================================================
+-- Analytical views backing the read-only KPI API.
 
 BEGIN;
-
--- -----------------------------------------------------------------------------
--- 1. Monthly Revenue & Order KPIs (with Month-over-Month Growth)
--- -----------------------------------------------------------------------------
 
 CREATE OR REPLACE VIEW vw_monthly_revenue AS
 WITH monthly_base AS (
@@ -71,10 +63,6 @@ SELECT
 FROM monthly_base
 ORDER BY revenue_month DESC;
 
--- -----------------------------------------------------------------------------
--- 2. Monthly Customer Cohort Retention
--- -----------------------------------------------------------------------------
-
 CREATE OR REPLACE VIEW vw_cohort_retention AS
 WITH customer_orders AS (
     SELECT
@@ -128,10 +116,6 @@ FROM cohort_activity ca
 JOIN cohort_sizes cs ON cs.cohort_month = ca.cohort_month
 ORDER BY ca.cohort_month DESC, ca.months_since_acquisition ASC;
 
--- -----------------------------------------------------------------------------
--- 3. Top Performing Products
--- -----------------------------------------------------------------------------
-
 CREATE OR REPLACE VIEW vw_top_products AS
 WITH product_metrics AS (
     SELECT
@@ -178,10 +162,6 @@ SELECT
 FROM product_metrics
 ORDER BY revenue_rank ASC, product_id ASC;
 
--- -----------------------------------------------------------------------------
--- 4. Return Rates by Category & Month
--- -----------------------------------------------------------------------------
-
 CREATE OR REPLACE VIEW vw_return_rates AS
 SELECT
     DATE_TRUNC('month', d.full_date)::DATE AS sales_month,
@@ -214,10 +194,6 @@ JOIN dim_date d ON d.date_key = f.date_key
 JOIN dim_product p ON p.product_key = f.product_key
 GROUP BY DATE_TRUNC('month', d.full_date)::DATE, p.category
 ORDER BY sales_month DESC, line_return_rate_pct DESC;
-
--- -----------------------------------------------------------------------------
--- 5. Quarantine & Data Quality Summary
--- -----------------------------------------------------------------------------
 
 CREATE OR REPLACE VIEW vw_quarantine_summary AS
 SELECT

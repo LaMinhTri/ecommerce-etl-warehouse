@@ -1,17 +1,9 @@
--- =============================================================================
--- 01_schema.sql
--- Star Schema Data Warehouse DDL + Staging, Quarantine, and Watermark Tables
--- Target Engine: PostgreSQL 18
--- =============================================================================
+-- Star schema DDL, staging, quarantine, and watermark tables (PostgreSQL 18).
 
 BEGIN;
 
--- -----------------------------------------------------------------------------
--- 1. Dimension Tables
--- -----------------------------------------------------------------------------
-
 CREATE TABLE IF NOT EXISTS dim_date (
-    date_key      INTEGER PRIMARY KEY,                        -- YYYYMMDD
+    date_key      INTEGER PRIMARY KEY, -- YYYYMMDD
     full_date     DATE NOT NULL UNIQUE,
     year          SMALLINT NOT NULL,
     quarter       SMALLINT NOT NULL CHECK (quarter BETWEEN 1 AND 4),
@@ -26,7 +18,7 @@ CREATE TABLE IF NOT EXISTS dim_date (
 
 CREATE TABLE IF NOT EXISTS dim_customer (
     customer_key      BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    customer_id       VARCHAR(64) NOT NULL UNIQUE,            -- Natural business key
+    customer_id       VARCHAR(64) NOT NULL UNIQUE,
     customer_name     VARCHAR(200),
     email             VARCHAR(255),
     country           VARCHAR(64),
@@ -39,7 +31,7 @@ CREATE TABLE IF NOT EXISTS dim_customer (
 
 CREATE TABLE IF NOT EXISTS dim_product (
     product_key   BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    product_id    VARCHAR(64) NOT NULL UNIQUE,                -- Natural business key
+    product_id    VARCHAR(64) NOT NULL UNIQUE,
     sku           VARCHAR(64),
     product_name  VARCHAR(255) NOT NULL,
     category      VARCHAR(100) NOT NULL,
@@ -48,10 +40,6 @@ CREATE TABLE IF NOT EXISTS dim_product (
     created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
-
--- -----------------------------------------------------------------------------
--- 2. Fact Table
--- -----------------------------------------------------------------------------
 
 CREATE TABLE IF NOT EXISTS fact_sales (
     sales_key        BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -82,10 +70,7 @@ CREATE INDEX IF NOT EXISTS idx_fact_sales_product_key ON fact_sales (product_key
 CREATE INDEX IF NOT EXISTS idx_fact_sales_order_timestamp ON fact_sales (order_timestamp);
 CREATE INDEX IF NOT EXISTS idx_fact_sales_order_status ON fact_sales (order_status);
 
--- -----------------------------------------------------------------------------
--- 3. Operational Tables (Staging, Quarantine, & Incremental Watermarks)
--- -----------------------------------------------------------------------------
-
+-- Staging table scoped by batch_id; rows are deleted once promoted into fact_sales.
 CREATE TABLE IF NOT EXISTS stg_raw_orders (
     stage_id          BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     batch_id          VARCHAR(128) NOT NULL,
@@ -152,10 +137,7 @@ CREATE TABLE IF NOT EXISTS etl_watermarks (
 CREATE INDEX IF NOT EXISTS idx_etl_watermarks_status_completed
     ON etl_watermarks (status, completed_at DESC);
 
--- -----------------------------------------------------------------------------
--- 4. Pre-populate dim_date (2023-01-01 through 2028-12-31)
--- -----------------------------------------------------------------------------
-
+-- Pre-seed common date range; ETL also upserts out-of-range dates dynamically.
 INSERT INTO dim_date (
     date_key,
     full_date,

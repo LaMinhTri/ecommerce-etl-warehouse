@@ -49,7 +49,7 @@ FIELDNAMES: tuple[str, ...] = (
 
 CATEGORIES_AND_BRANDS: dict[str, tuple[list[str], list[str], tuple[float, float]]] = {
     "Electronics": (
-        ["VoltEdge", "AetherTech", "SoundPulse", "NordicByte"],
+        ["Anker", "Keychron", "Logitech", "Sony"],
         [
             "Wireless Noise-Cancelling Headphones",
             "USB-C GaN 100W Charger",
@@ -60,7 +60,7 @@ CATEGORIES_AND_BRANDS: dict[str, tuple[list[str], list[str], tuple[float, float]
         (29.99, 449.99),
     ),
     "Apparel": (
-        ["UrbanLoom", "PeakThread", "CinderWear", "Coastline"],
+        ["Uniqlo", "Patagonia", "Everlane", "New Balance"],
         [
             "Merino Wool Crewneck Sweater",
             "Waterproof Commuter Jacket",
@@ -70,7 +70,7 @@ CATEGORIES_AND_BRANDS: dict[str, tuple[list[str], list[str], tuple[float, float]
         (24.00, 189.00),
     ),
     "Home & Kitchen": (
-        ["HearthCraft", "BrewForm", "PureNest", "KansoHome"],
+        ["Lodge", "Fellow", "OXO", "Simplehuman"],
         [
             "Precision Pour-Over Kettle",
             "Cast Iron Dutch Oven 5.5Qt",
@@ -80,7 +80,7 @@ CATEGORIES_AND_BRANDS: dict[str, tuple[list[str], list[str], tuple[float, float]
         (19.50, 229.00),
     ),
     "Fitness": (
-        ["ApexGrip", "StrideLab", "CoreForm"],
+        ["Rogue", "Manduka", "Hydro Flask"],
         [
             "Adjustable Dumbbell Pair",
             "High-Density Cork Yoga Mat",
@@ -90,7 +90,7 @@ CATEGORIES_AND_BRANDS: dict[str, tuple[list[str], list[str], tuple[float, float]
         (18.00, 175.00),
     ),
     "Beauty": (
-        ["LumiBotanica", "VelaSkin", "SolisCare"],
+        ["CeraVe", "La Roche-Posay", "The Ordinary"],
         [
             "Vitamin C Brightening Serum",
             "Mineral Daily SPF 50 Sunscreen",
